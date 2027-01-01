@@ -1,0 +1,392 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---------------------------------------------------------
+    // Global Hardened Helpers
+    // ---------------------------------------------------------
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidRoomCodeStr(code) {
+      return code is string && code.size() >= 4 && code.size() <= 12 && code.matches('^[A-Z0-9]{4,12}$');
+    }
+
+    function isValidCategory(cat) {
+      return cat in [
+        'Dairy & Eggs',
+        'Bakery & Snacks',
+        'Staples & Grains',
+        'Fresh Produce',
+        'Beverages',
+        'Household'
+      ];
+    }
+
+    function isValidActivityAction(action) {
+      return action in [
+        'room_created',
+        'member_joined',
+        'member_left',
+        'item_added',
+        'item_removed',
+        'quantity_increased',
+        'quantity_decreased',
+        'price_updated',
+        'threshold_updated'
+      ];
+    }
+
+    function isRoomMember(roomId) {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/rooms/$(roomId)/members/$(request.auth.uid));
+    }
+
+    function isRoomAdmin(roomId) {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/rooms/$(roomId))
+        && get(/databases/$(database)/documents/rooms/$(roomId)).data.createdBy == request.auth.uid;
+    }
+
+    // ---------------------------------------------------------
+    // Entity Validation Blueprints
+    // ---------------------------------------------------------
+    function isValidUser(data, userId) {
+      return data.keys().hasAll(['userId', 'name', 'email', 'createdAt'])
+        && data.keys().hasOnly(['userId', 'name', 'email', 'createdAt'])
+        && data.userId == userId
+        && data.userId == request.auth.uid
+        && isValidId(data.userId)
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 60
+        && data.email is string && data.email.size() >= 5 && data.email.size() <= 120
+        && data.createdAt is timestamp;
+    }
+
+    function isValidJoinedRoomRef(data, roomId) {
+      return data.keys().hasAll(['roomId', 'roomCode', 'roomName', 'role', 'joinedAt'])
+        && data.keys().hasOnly(['roomId', 'roomCode', 'roomName', 'role', 'joinedAt'])
+        && data.roomId == roomId
+        && isValidId(data.roomId)
+        && isValidRoomCodeStr(data.roomCode)
+        && data.roomName is string && data.roomName.size() >= 3 && data.roomName.size() <= 60
+        && (data.role == 'admin' || data.role == 'member')
+        && data.joinedAt is timestamp;
+    }
+
+    function isValidRoomCodeLookup(data, code) {
+      return data.keys().hasAll(['roomCode', 'roomId', 'roomName', 'createdBy', 'createdByName', 'createdAt'])
+        && data.keys().hasOnly(['roomCode', 'roomId', 'roomName', 'createdBy', 'createdByName', 'createdAt'])
+        && data.roomCode == code
+        && isValidRoomCodeStr(data.roomCode)
+        && isValidId(data.roomId)
+        && data.roomName is string && data.roomName.size() >= 3 && data.roomName.size() <= 60
+        && data.createdBy is string && isValidId(data.createdBy)
+        && data.createdByName is string && data.createdByName.size() >= 2 && data.createdByName.size() <= 60
+        && data.createdAt is timestamp;
+    }
+
+    function isValidRoom(data, roomId) {
+      return data.keys().hasAll([
+          'roomId', 'roomName', 'roomCode', 'createdBy',
+          'createdByName', 'deliveryThreshold', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'roomId', 'roomName', 'roomCode', 'createdBy',
+          'createdByName', 'deliveryThreshold', 'createdAt', 'updatedAt'
+        ])
+        && data.roomId == roomId
+        && isValidId(data.roomId)
+        && data.roomName is string && data.roomName.size() >= 3 && data.roomName.size() <= 60
+        && isValidRoomCodeStr(data.roomCode)
+        && data.createdBy is string && isValidId(data.createdBy)
+        && data.createdByName is string && data.createdByName.size() >= 2 && data.createdByName.size() <= 60
+        && data.deliveryThreshold is number
+        && data.deliveryThreshold >= 1
+        && data.deliveryThreshold <= 100000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRoomMember(data, memberId) {
+      return data.keys().hasAll(['userId', 'name', 'role', 'joinedAt'])
+        && data.keys().hasOnly(['userId', 'name', 'role', 'joinedAt'])
+        && data.userId == memberId
+        && isValidId(data.userId)
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 60
+        && (data.role == 'admin' || data.role == 'member')
+        && data.joinedAt is timestamp;
+    }
+
+    function isValidCartItem(data, itemId) {
+      return data.keys().hasAll([
+          'itemId', 'productId', 'productName', 'category', 'unit',
+          'price', 'quantity', 'addedByUserId', 'addedBy', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'itemId', 'productId', 'productName', 'category', 'unit',
+          'price', 'quantity', 'addedByUserId', 'addedBy', 'updatedAt'
+        ])
+        && data.itemId == itemId
+        && isValidId(data.itemId)
+        && isValidId(data.productId)
+        && data.productName is string && data.productName.size() >= 1 && data.productName.size() <= 80
+        && isValidCategory(data.category)
+        && data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 40
+        && data.price is number && data.price > 0 && data.price <= 100000
+        && data.quantity is int && data.quantity >= 1 && data.quantity <= 99
+        && isValidId(data.addedByUserId)
+        && data.addedBy is string && data.addedBy.size() >= 2 && data.addedBy.size() <= 60
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidActivity(data, activityId) {
+      return data.keys().hasAll(['activityId', 'userId', 'userName', 'action', 'timestamp'])
+        && data.keys().hasOnly(['activityId', 'userId', 'userName', 'action', 'productName', 'detail', 'timestamp'])
+        && data.activityId == activityId
+        && isValidId(data.activityId)
+        && isValidId(data.userId)
+        && data.userName is string && data.userName.size() >= 2 && data.userName.size() <= 60
+        && isValidActivityAction(data.action)
+        && (!('productName' in data) || (data.productName is string && data.productName.size() <= 80))
+        && (!('detail' in data) || (data.detail is string && data.detail.size() <= 120))
+        && data.timestamp is timestamp;
+    }
+
+    // ---------------------------------------------------------
+    // Private User Profiles & Per-User Joined Room Index
+    // ---------------------------------------------------------
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+      allow list: if false;
+
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && request.auth.uid == userId
+        && isValidUser(incoming(), userId)
+        && incoming().createdAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && request.auth.uid == userId
+        && isValidUser(incoming(), userId)
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'email']);
+
+      allow delete: if false;
+
+      match /joinedRooms/{roomId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(roomId) && request.auth.uid == userId;
+        allow list: if isSignedIn() && request.auth.uid == userId;
+
+        allow create: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(roomId)
+          && request.auth.uid == userId
+          && isValidJoinedRoomRef(incoming(), roomId)
+          && incoming().joinedAt == request.time;
+
+        allow update: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(roomId)
+          && request.auth.uid == userId
+          && isValidJoinedRoomRef(incoming(), roomId)
+          && incoming().roomId == existing().roomId
+          && incoming().roomCode == existing().roomCode
+          && incoming().joinedAt == existing().joinedAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['roomName', 'role']);
+
+        allow delete: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(roomId)
+          && request.auth.uid == userId;
+      }
+    }
+
+    // ---------------------------------------------------------
+    // Shareable Room Code Lookup Index (exact GET only, no LIST)
+    // ---------------------------------------------------------
+    match /roomCodes/{code} {
+      allow get: if isSignedIn() && isValidRoomCodeStr(code);
+      allow list: if false;
+
+      allow create: if isVerifiedUser()
+        && isValidRoomCodeStr(code)
+        && isValidRoomCodeLookup(incoming(), code)
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && getAfter(/databases/$(database)/documents/rooms/$(incoming().roomId)).data.createdBy == request.auth.uid
+        && getAfter(/databases/$(database)/documents/rooms/$(incoming().roomId)).data.roomCode == code;
+
+      allow update, delete: if false;
+    }
+
+    // ---------------------------------------------------------
+    // Shopping Rooms & Subcollections
+    // ---------------------------------------------------------
+    match /rooms/{roomId} {
+      // Master Gate: only room members (or creator) can read the room doc.
+      // No blanket list queries allowed; users list their own joined rooms via /users/{uid}/joinedRooms.
+      allow get: if isSignedIn()
+        && isValidId(roomId)
+        && (existing().createdBy == request.auth.uid || isRoomMember(roomId));
+      allow list: if false;
+
+      allow create: if isVerifiedUser()
+        && isValidId(roomId)
+        && isValidRoom(incoming(), roomId)
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && getAfter(/databases/$(database)/documents/roomCodes/$(incoming().roomCode)).data.roomId == roomId
+        && getAfter(/databases/$(database)/documents/roomCodes/$(incoming().roomCode)).data.createdBy == request.auth.uid
+        && existsAfter(/databases/$(database)/documents/rooms/$(roomId)/members/$(request.auth.uid));
+
+      // Tiered Identity Update: only the room admin may change deliveryThreshold or roomName.
+      allow update: if isVerifiedUser()
+        && isValidId(roomId)
+        && isValidRoom(incoming(), roomId)
+        && isRoomAdmin(roomId)
+        && incoming().roomId == existing().roomId
+        && incoming().roomCode == existing().roomCode
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdByName == existing().createdByName
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['deliveryThreshold', 'roomName', 'updatedAt']);
+
+      allow delete: if isVerifiedUser()
+        && isValidId(roomId)
+        && isRoomAdmin(roomId);
+
+      // Room Members Subcollection (Master Gate source of truth)
+      match /members/{memberId} {
+        allow get: if isSignedIn()
+          && isValidId(roomId)
+          && isValidId(memberId)
+          && (memberId == request.auth.uid || isRoomMember(roomId));
+
+        allow list: if isSignedIn() && isRoomMember(roomId);
+
+        // Creator can create their own 'admin' member doc atomically during room creation.
+        // Any verified signed-in user who knows the roomId may join as 'member' only (never 'admin').
+        allow create: if isVerifiedUser()
+          && isValidId(roomId)
+          && isValidId(memberId)
+          && memberId == request.auth.uid
+          && isValidRoomMember(incoming(), memberId)
+          && incoming().joinedAt == request.time
+          && (
+            (incoming().role == 'admin' && getAfter(/databases/$(database)/documents/rooms/$(roomId)).data.createdBy == request.auth.uid)
+            || (incoming().role == 'member' && exists(/databases/$(database)/documents/rooms/$(roomId)) && get(/databases/$(database)/documents/rooms/$(roomId)).data.createdBy != request.auth.uid)
+          );
+
+        allow update: if isVerifiedUser()
+          && isValidId(roomId)
+          && isValidId(memberId)
+          && memberId == request.auth.uid
+          && isValidRoomMember(incoming(), memberId)
+          && incoming().userId == existing().userId
+          && incoming().role == existing().role
+          && incoming().joinedAt == existing().joinedAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name']);
+
+        // Members can leave the room themselves; room admin may remove members.
+        allow delete: if isVerifiedUser()
+          && isValidId(roomId)
+          && isValidId(memberId)
+          && (memberId == request.auth.uid || isRoomAdmin(roomId));
+      }
+
+      // Shared Cart Items Subcollection
+      match /cartItems/{itemId} {
+        allow get: if isSignedIn() && isValidId(roomId) && isValidId(itemId) && isRoomMember(roomId);
+        allow list: if isSignedIn() && isRoomMember(roomId);
+
+        allow create: if isVerifiedUser()
+          && isValidId(roomId)
+          && isValidId(itemId)
+          && isValidCartItem(incoming(), itemId)
+          && incoming().addedByUserId == request.auth.uid
+          && incoming().updatedAt == request.time
+          && isRoomMember(roomId);
+
+        // Tiered Action-Based Update:
+        // - Any room member can adjust quantity
+        // - Only item owner or room admin can change unit price
+        allow update: if isVerifiedUser()
+          && isValidId(roomId)
+          && isValidId(itemId)
+          && isValidCartItem(incoming(), itemId)
+          && isRoomMember(roomId)
+          && incoming().itemId == existing().itemId
+          && incoming().productId == existing().productId
+          && incoming().productName == existing().productName
+          && incoming().category == existing().category
+          && incoming().unit == existing().unit
+          && incoming().addedByUserId == existing().addedByUserId
+          && incoming().addedBy == existing().addedBy
+          && incoming().updatedAt == request.time
+          && (
+            (incoming().diff(existing()).affectedKeys().hasOnly(['quantity', 'updatedAt']))
+            || (
+              (existing().addedByUserId == request.auth.uid || isRoomAdmin(roomId))
+              && incoming().diff(existing()).affectedKeys().hasOnly(['price', 'updatedAt'])
+            )
+            || (
+              (existing().addedByUserId == request.auth.uid || isRoomAdmin(roomId))
+              && incoming().diff(existing()).affectedKeys().hasOnly(['price', 'quantity', 'updatedAt'])
+            )
+          );
+
+        allow delete: if isVerifiedUser()
+          && isValidId(roomId)
+          && isValidId(itemId)
+          && isRoomMember(roomId);
+      }
+
+      // Append-Only Activity Log Subcollection
+      match /activities/{activityId} {
+        allow get: if isSignedIn() && isValidId(roomId) && isValidId(activityId) && isRoomMember(roomId);
+        allow list: if isSignedIn() && isRoomMember(roomId);
+
+        allow create: if isVerifiedUser()
+          && isValidId(roomId)
+          && isValidId(activityId)
+          && isValidActivity(incoming(), activityId)
+          && incoming().userId == request.auth.uid
+          && incoming().timestamp == request.time
+          && (
+            isRoomMember(roomId)
+            || (incoming().action == 'room_created' && getAfter(/databases/$(database)/documents/rooms/$(roomId)).data.createdBy == request.auth.uid)
+            || (incoming().action == 'member_joined' && existsAfter(/databases/$(database)/documents/rooms/$(roomId)/members/$(request.auth.uid)))
+          );
+
+        allow update, delete: if false;
+      }
+    }
+  }
+}

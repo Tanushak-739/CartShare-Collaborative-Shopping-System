@@ -1,0 +1,6 @@
+{
+  "name": "CartShare",
+  "description": "Collaborative real-time shopping cart management system for friends, roommates, and groups to shop together, track activity, split contributions, and print receipts.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
